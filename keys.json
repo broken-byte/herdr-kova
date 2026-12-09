@@ -1,0 +1,6 @@
+{
+  "global": {
+    "cmd-alt-.": "kova.next",
+    "cmd-alt-,": "kova.prev"
+  }
+}

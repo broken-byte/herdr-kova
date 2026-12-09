@@ -1,1 +1,13 @@
-{ "place": "none", "title": "Kova", "focusable": true }
+{
+  "place": "none",
+  "title": "Kova",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Kova slides",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "kova" },
+      "words": "deck presentation markdown slides preview"
+    }
+  ]
+}

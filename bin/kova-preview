@@ -14,7 +14,7 @@ usage: kova-preview [--slides-only] [--no-focus] [--pane <id>] <deck.md>     (sh
 Opens the deck beside the focused pane: Markdown editor on top, slides below.
   -s, --slides-only   only the slides (also what happens when md-preview isn't installed)
   -p, --pane <id>     split beside this pane instead of the focused one
-  -n, --no-focus      don't move the keyboard to the editor (for an agent opening it for you)
+  -n, --no-focus      leave the keyboard in the pane that has it (for an agent opening it for you)
   -h, --help          this text
 EOF
 }
@@ -47,6 +47,11 @@ H="$(command -v herdr-app || true)"
 [ -x "$H" ] || { echo "kova-preview: herdr-app isn't installed" >&2; exit 1; }
 "$H" status >/dev/null 2>&1 || { echo "kova-preview: Herdr isn't running" >&2; exit 1; }
 [ -f "$app_home/mods/kova/main.js" ] || { echo "kova-preview: the kova mod isn't in $app_home/mods (run install.sh)" >&2; exit 1; }
+[ -f "$app_home/mods/kova-slots/main.js" ] || { echo "kova-preview: the kova-slots mod isn't in $app_home/mods (run install.sh)" >&2; exit 1; }
+# With --no-focus the keyboard goes back to the pane that has it now.
+before=""
+[ "$focus" = 0 ] && before=$("$H" status 2>/dev/null | sed -n 's/.*"focused_pane"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+back() { [ -n "$before" ] && "$H" do pane.focus "{\"pane\":\"$before\"}" >/dev/null 2>&1; return 0; }
 editor=0
 [ "$slides_only" = 0 ] && [ -f "$app_home/mods/md-preview/main.js" ] && editor=1
 
@@ -86,9 +91,10 @@ if [ "$editor" = 1 ]; then
   # reaches every md-preview pane on screen, so one showing another file enters edit mode too.
   sleep 0.4
   "$H" do md-preview.edit >/dev/null 2>&1
-  [ "$focus" = 1 ] && "$H" do pane.focus "{\"pane\":\"$top\"}" >/dev/null 2>&1
+  if [ "$focus" = 1 ]; then "$H" do pane.focus "{\"pane\":\"$top\"}" >/dev/null 2>&1; else back; fi
   echo "editor pane $top, slides pane $bottom"
 else
   out=$(split right kova "$pane") || { echo "kova-preview: Herdr refused the slides pane: $out" >&2; exit 1; }
+  back
   echo "slides pane $(printf '%s' "$out" | pane_of)"
 fi

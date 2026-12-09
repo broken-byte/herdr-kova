@@ -2,5 +2,6 @@
 *.d.ts
 jsconfig.json
 .cache/
+mods/kova-slots/s[0-9]*.png
 .ack
 .DS_Store

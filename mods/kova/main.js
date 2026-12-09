@@ -5,9 +5,17 @@
 // view, so the pane shows pictures of the slides:
 //   1. `kova --export pdf <deck> <cache>/g<n>.pdf --paper slide` (Kova's own renderer, about 1.4 s),
 //   2. page.jxa draws one page of that PDF to a PNG with PDFKit (about 0.2 s),
-//   3. image() shows the PNG, fitted to the pane.
-// GPUI caches pictures by path and reads only files under the app's home, so every export gets
-// a new number and lives in this copy's cache (mods/kova/.cache/<copy>/, hidden: no hot reload).
+//   3. the PNG is copied into one of this pane's two picture slots and image() shows it.
+//
+// Picture slots: Herdr keeps every picture path it has ever shown in memory, so a new file
+// name per save would grow by megabytes each time. Each pane instead owns two fixed files,
+// mods/kova-slots/s<slot>a.png and s<slot>b.png. Herdr redraws a rewritten file under mods/,
+// but only outside hidden folders, and writing inside this mod's own folder would reload it:
+// hence the second mod folder, which draws nothing. Both slots stay drawn (the back one as a
+// transparent pixel) so a rewrite loads at once; a new picture goes to the back slot and the
+// two swap SWAP_MS later, when Herdr has read it. (Technique from gwanwoo11/herdr-docview.)
+// The exports and their pages wait in this copy's cache, mods/kova/.cache/<copy>/, which is
+// hidden and never shown, so turning back to a slide already drawn is a copy, not a redraw.
 //
 // Following: page.jxa also returns a signature of the text on every page. After a save, the
 // first page whose text changed is the one shown, so the pane follows the slide being edited
@@ -18,26 +26,40 @@
 // still show, with Kova's messages listed under them. If no export works, the last good slides stay.
 //
 // Opened with: herdr-app do pane.split '{"direction":"down","mod":"kova","props":{"file":"/abs/deck.md"}}'
-// (kova-preview, short name kp, opens it under a Markdown editor).
+// (kova-preview, short name kp, opens it under a Markdown editor), or with no file from the
+// command palette ("Kova slides"): the empty pane has a button for the file picker and takes
+// a dropped file.
 // Commands: kova.next, kova.prev, kova.first, kova.last, kova.go:<n>, kova.follow,
 // kova.open:/abs/other.md (the shown copy in the active tab switches and writes .ack = the path).
 // Keys in the pane: ← → (also ↑ ↓, page up/down, space) turn slides, home/end, f follow.
-// macOS only for now: PDFKit through osascript draws the pages.
+// macOS only: PDFKit through osascript draws the pages.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, panes, focused, theme, exec, run, nextCommand, home, appHome, watchFolder } from "herdr";
+import { props, panes, focused, theme, exec, run, nextCommand, home, appHome, watchFolder, pickFiles } from "herdr";
 import * as fs from "fs/promises";
 
-const MOD = "kova";
+const MOD = "kova", SLOTS = "kova-slots";
 const M = 8, HEAD = 4 * M, AXIS = 3 * M;
 // Longest edge of a drawn slide in pixels: sharp in a pane half a 5K screen wide.
 const EDGE = 2560;
+// How long Herdr gets to read a rewritten slot before it is brought to the front.
+const SWAP_MS = 180;
 // The command, then where the macOS app keeps it when it isn't on the PATH.
 const KOVA = ["kova", "/Applications/Kova.app/Contents/MacOS/kova"];
+const DECK = /\.(md|markdown)$/i;
 // Files beside the deck whose change redraws it: pictures and theme files.
 const ASSET = /\.(png|jpe?g|gif|webp|svg|avif|bmp|heic|ya?ml|css)$/i;
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MOST_PROBLEMS = 4;
+
+// The picture slots in use, shared by every copy of this version of the mod.
+const taken = new Set();
+function takeSlot() {
+  let n = 0;
+  while (taken.has(n)) n++;
+  taken.add(n);
+  return n;
+}
 
 const basename = (p) => String(p).split("/").filter(Boolean).pop() ?? "";
 const dirname = (p) => String(p).replace(/\/[^/]*$/, "") || "/";
@@ -58,14 +80,17 @@ export default class Kova extends View {
   init(_props, cx) {
     this.key = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     this.dir = `${appHome()}/mods/${MOD}/.cache/${this.key}`;
-    this.rel = `mods/${MOD}/.cache/${this.key}`;
+    this.slot = takeSlot();
+    this.layers = { a: null, b: null }; // what each slot holds: { rel, n } or null
+    this.front = "a";
+    this.showing = false; // the front slot holds a slide of this deck
+    this.shows = 0;       // the newest show wins
     this.focus = cx.focus_handle();
     this.box = { width: 0, height: 0 };
     this.file = null;
     this.gen = 0;         // export counter: g<gen>.pdf and its pages g<gen>-p<page>.png
     this.good = null;     // the last export that worked: { gen, pdf, pages, sigs, pts, have }
     this.page = 1;
-    this.src = null;      // the picture shown, relative to the app's home
     this.follow = true;
     this.busy = false;    // an export is running
     this.again = false;   // the deck changed while it ran
@@ -107,7 +132,8 @@ export default class Kova extends View {
   }
 
   async close() {
-    await exec("rm", ["-rf", this.dir]).catch(() => {});
+    taken.delete(this.slot);
+    await exec("rm", ["-rf", this.dir, this.slotFile("a"), this.slotFile("b")]).catch(() => {});
   }
 
   myPane() {
@@ -126,13 +152,23 @@ export default class Kova extends View {
     if (file.startsWith("~/")) file = home() + file.slice(1);
     this.file = file;
     this.good = null;
-    this.src = null;
+    this.showing = false;
+    this.shows++;
     this.page = 1;
     this.problems = [];
     this.error = null;
     this.stamp = null;
     this.watch(dirname(file), cx);
     this.refresh(cx);
+  }
+
+  // The system's file picker, from the empty pane.
+  pick(cx) {
+    cx.spawn(async (cx) => {
+      const chosen = await pickFiles({ prompt: "Open deck" }).catch(() => null);
+      if (chosen?.[0]) this.open(chosen[0], cx);
+      cx.notify();
+    });
   }
 
   // One export at a time; a change that arrives meanwhile runs one more when it ends.
@@ -145,7 +181,7 @@ export default class Kova extends View {
         this.again = false;
         const file = this.file;
         try {
-          await this.exportDeck(file);
+          await this.exportDeck(file, cx);
         } catch (e) {
           if (file === this.file) this.error = String(e?.message ?? e);
         }
@@ -156,8 +192,8 @@ export default class Kova extends View {
     });
   }
 
-  async exportDeck(file) {
-    await exec("mkdir", ["-p", this.dir]);
+  async exportDeck(file, cx) {
+    await exec("mkdir", ["-p", this.dir, `${appHome()}/mods/${SLOTS}`]);
     const stamp = await this.stat(file);
     if (!stamp) throw new Error("No such file");
     this.stamp = stamp;
@@ -178,8 +214,8 @@ export default class Kova extends View {
     if (file !== this.file) return;
     this.good = { gen, pdf, pages: p.pages, sigs: p.sigs, pts: { w: p.w, h: p.h }, have: { [p.page]: true } };
     this.page = p.page;
-    this.src = `${this.rel}/g${gen}-p${p.page}.png`;
     this.error = null;
+    await this.show(this.good, p.page, cx);
     this.sweep(gen);
   }
 
@@ -197,13 +233,40 @@ export default class Kova extends View {
     throw new Error(`Kova didn't run (${String(failed?.message ?? failed)}). Is Kova installed?`);
   }
 
-  // Draws one page of an export; resolves with what page.jxa prints.
+  // Draws one page of an export into the cache; resolves with what page.jxa prints.
   async draw(pdf, gen, page, previous, follow) {
-    const r = await exec("osascript", ["-l", "JavaScript", `${appHome()}/mods/${MOD}/page.jxa`,
-      pdf, `${this.dir}/g${gen}-p`, String(page), String(EDGE), previous, follow ? "1" : "0"]);
+    let r;
+    try {
+      r = await exec("osascript", ["-l", "JavaScript", `${appHome()}/mods/${MOD}/page.jxa`,
+        pdf, `${this.dir}/g${gen}-p`, String(page), String(EDGE), previous, follow ? "1" : "0"]);
+    } catch {
+      throw new Error("The slides are drawn by macOS's PDFKit: this mod works on macOS only");
+    }
     // osascript says "execution error: Error: Error: <ours> (-2700)".
     if (r.code !== 0) throw new Error(r.stderr.match(/(?:Error: )+([^(]+?)\s*\(-?\d+\)/)?.[1] ?? "Couldn't draw the slide");
     return JSON.parse(r.stdout.trim());
+  }
+
+  slotFile(which) {
+    return `${appHome()}/mods/${SLOTS}/s${this.slot}${which}.png`;
+  }
+
+  // Brings a drawn page of an export on screen: into the back slot, then to the front.
+  // Resolves false when a newer show, or another deck, took over meanwhile.
+  async show(g, n, cx) {
+    const mine = ++this.shows;
+    const back = this.front === "a" ? "b" : "a";
+    const r = await exec("cp", [`${this.dir}/g${g.gen}-p${n}.png`, this.slotFile(back)]);
+    if (mine !== this.shows) return false;
+    if (r.code !== 0) throw new Error("Couldn't copy the slide picture");
+    this.layers[back] = { rel: `mods/${SLOTS}/s${this.slot}${back}.png`, n };
+    cx.notify();
+    await cx.sleep(SWAP_MS);
+    if (mine !== this.shows) return false;
+    this.front = back;
+    this.showing = true;
+    cx.notify();
+    return true;
   }
 
   // Keeps only the newest export's files.
@@ -218,14 +281,14 @@ export default class Kova extends View {
     n = Math.max(1, Math.min(g.pages, Math.round(n)));
     if (n === this.page) return;
     this.page = n;
-    const src = `${this.rel}/g${g.gen}-p${n}.png`;
-    if (g.have[n]) { this.src = src; cx.notify(); return; }
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await this.draw(g.pdf, g.gen, n, "", false);
-        g.have[n] = true;
-        if (this.good === g && this.page === n) this.src = src;
+        if (!g.have[n]) {
+          await this.draw(g.pdf, g.gen, n, "", false);
+          g.have[n] = true;
+        }
+        if (this.good === g && this.page === n) await this.show(g, n, cx);
       } catch (e) {
         if (this.good === g) this.error = String(e?.message ?? e);
       }
@@ -305,15 +368,31 @@ export default class Kova extends View {
 
     const fit = this.fitted();
     const left = Math.round((this.box.width - fit.w) / 2), top = Math.round((this.box.height - fit.h) / 2);
-    const shown = this.src && fit.w > 0 ? this.src : null;
-    const waiting = !file ? "Open a deck: kp deck.md" : this.error ?? (this.busy ? "Rendering…" : "");
+    const visible = this.showing && fit.w > 0;
+    const back = this.front === "a" ? "b" : "a";
+    // Both slots stay drawn, so Herdr reads a rewritten one at once: the front one fitted,
+    // the back one as a transparent pixel.
+    const layer = (which, shown) => {
+      const l = this.layers[which];
+      if (!l) return null;
+      const el = image(l.rel).absolute();
+      return shown ? el.left(left).top(top).w(fit.w).h(fit.h) : el.left(0).top(0).w(1).h(1).opacity(0);
+    };
+    const waiting = this.error ?? (this.busy ? "Rendering…" : "");
+    const empty = v_flex().gap(M).items_center()
+      .child(div().text_size(13).text_color(t.dim).child("No deck open"))
+      .child(h_flex().id("kova-pick").h(HEAD).px(2 * M).items_center().cursor_pointer().rounded(6)
+        .border(1).border_color(t.border).text_size(13).text_color(t.foreground).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.pick(cx)).child("Choose a deck…"))
+      .child(div().text_size(11).text_color(t.dim).child("or drop a Markdown file here, or run kp deck.md"));
     const body = h_flex().id("kova-body").relative().flex_1().min_h(0).w_full().items_center().justify_center().overflow_hidden()
       .on_size_change((size, cx) => { this.box = size; cx.notify(); })
-      .when(Boolean(shown), (el) => el
+      .when(visible, (el) => el
         // A line round the slide: a deck the colour of the pane still has an edge.
-        .child(div().absolute().left(left - 1).top(top - 1).w(fit.w + 2).h(fit.h + 2).border(1).border_color(t.border))
-        .child(image(shown).absolute().left(left).top(top).w(fit.w).h(fit.h)))
-      .when(!this.src, (el) => el.child(div().px(AXIS).text_size(13).text_color(this.error ? t.blocked : t.dim).child(waiting)));
+        .child(div().absolute().left(left - 1).top(top - 1).w(fit.w + 2).h(fit.h + 2).border(1).border_color(t.border)))
+      .children([layer(back, false), layer(this.front, visible)].filter(Boolean))
+      .when(!file, (el) => el.child(empty))
+      .when(Boolean(file) && !this.showing, (el) => el.child(div().px(AXIS).text_size(13).text_color(this.error ? t.blocked : t.dim).child(waiting)));
 
     // Under the slide: what Kova says is wrong with the deck as saved.
     const notes = this.problems.slice(0, MOST_PROBLEMS).map((p, i) =>
@@ -321,7 +400,7 @@ export default class Kova extends View {
         .child(div().flex_none().text_color(p.kind === "error" ? t.blocked : t.muted).child(`line ${p.line} · ${p.kind}`))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(p.text)));
     const more = this.problems.length - notes.length;
-    const stale = this.src && this.error ? this.error : null;
+    const stale = this.showing && this.error ? this.error : null;
     const footer = v_flex().flex_none().px(AXIS).pb(M)
       .children(notes)
       .when(more > 0, (el) => el.child(div().h(2.5 * M).text_size(11).text_color(t.dim).child(`and ${more} more`)))
@@ -331,6 +410,7 @@ export default class Kova extends View {
     return v_flex().id("kova").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground)
       .track_focus(this.focus).on_key_down((e, cx) => this.onKey(e, cx))
       .on_mouse_down("left", () => this.focus.focus())
+      .on_drop((e, cx) => { const f = e.paths?.find((p) => DECK.test(p)); if (f) this.open(f, cx); })
       .child(header)
       .child(body)
       .when(notes.length > 0 || Boolean(stale), (el) => el.child(footer));

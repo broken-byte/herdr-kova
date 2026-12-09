@@ -6,12 +6,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 app_home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 [ -d "$app_home" ] || { echo "install: no Herdr folder at $app_home" >&2; exit 1; }
 
-# The mod is copied, not linked: Herdr's image() doesn't follow symlinks.
-# Herdr's own files in the folder (type definitions, the picture cache) are left alone.
-mkdir -p "$app_home/mods/kova"
-rsync -a --delete --exclude .cache --exclude .ack --exclude '*.d.ts' --exclude jsconfig.json \
-  "$here/mods/kova/" "$app_home/mods/kova/"
-echo "installed the kova mod in $app_home/mods/kova"
+# The mods are copied, not linked: Herdr's image() doesn't follow symlinks.
+# kova is the pane; kova-slots holds its picture files. Herdr's own files in the
+# folders (type definitions, the caches, the pictures on show) are left alone.
+for m in kova kova-slots; do
+  mkdir -p "$app_home/mods/$m"
+  rsync -a --delete --exclude .cache --exclude .ack --exclude '*.d.ts' --exclude jsconfig.json --exclude 's[0-9]*.png' \
+    "$here/mods/$m/" "$app_home/mods/$m/"
+done
+echo "installed the kova and kova-slots mods in $app_home/mods"
 
 mkdir -p "$HOME/.local/bin"
 for c in kova-preview kp; do

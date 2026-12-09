@@ -2,12 +2,13 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
-export const state = { props: {}, commands: [], waiting: null };
+export const state = { props: {}, waiting: null, pick: null };
 export const props = () => state.props;
 export const panes = () => [];
 export const focused = () => null;
 export const theme = () => new Proxy({}, { get: (_t, k) => `#${String(k)}` });
 export const run = () => {};
+export const pickFiles = async () => state.pick;
 export const home = () => os.homedir();
 // The test copies the mod into a temporary app home and names it here.
 export const appHome = () => process.env.KOVA_TEST_HOME;

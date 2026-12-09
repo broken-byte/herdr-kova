@@ -8,6 +8,7 @@ export const panes = () => [];
 export const focused = () => null;
 export const theme = () => new Proxy({}, { get: (_t, k) => `#${String(k)}` });
 export const run = () => {};
+export const checking = () => false;
 export const pickFiles = async () => state.pick;
 export const home = () => os.homedir();
 // The test copies the mod into a temporary app home and names it here.

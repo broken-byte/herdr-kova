@@ -57,6 +57,7 @@ Top to bottom, on the theme's `background`:
 - **A rewritten picture is redrawn only under `mods/` and outside hidden folders**, and writing in the mod's own folder reloads the mod. So the pictures live in a second mod's folder.
 - **Keep both slots drawn**, the back one 1 px and transparent, so Herdr reads a rewritten file at once. Write the back slot, wait, then swap: Herdr needs a moment to show a changed picture (herdr-sim measured about 175 ms, docview waits 85 ms, this mod 180 ms), and until then the slot still holds its older picture.
 - **Slots are counted per mod version.** A reloaded mod starts again at slot 0; `close()` frees a slot and removes its files.
+- **Saving a mod file restarts every copy without `close()`.** Name the cache folder by slot (`.cache/s<slot>/`) and clear it on the first export; a random name per copy leaves a folder behind at every reload. `herdr-app check` also runs `init()` for real: skip cleanup when `checking()` is true.
 - **Editors save through temporary files**, so the event's path is often not the deck. On any event in the folder, `stat` the deck. Plain `%m` is whole seconds and misses a second save; use `%Fm`.
 - **`watchFolder` can be refused** (64 folders at most): fall back to a 2-second `stat`.
 - **The PDF's text is what gets compared.** A slide whose only change is a picture counts as unchanged.

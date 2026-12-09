@@ -14,7 +14,7 @@
 // hence the second mod folder, which draws nothing. Both slots stay drawn (the back one as a
 // transparent pixel) so a rewrite loads at once; a new picture goes to the back slot and the
 // two swap SWAP_MS later, when Herdr has read it. (Technique from gwanwoo11/herdr-docview.)
-// The exports and their pages wait in this copy's cache, mods/kova/.cache/<copy>/, which is
+// The exports and their pages wait in this pane's cache, mods/kova/.cache/s<slot>/, which is
 // hidden and never shown, so turning back to a slide already drawn is a copy, not a redraw.
 //
 // Following: page.jxa also returns a signature of the text on every page. After a save, the
@@ -35,7 +35,7 @@
 // macOS only: PDFKit through osascript draws the pages.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, panes, focused, theme, exec, run, nextCommand, home, appHome, watchFolder, pickFiles } from "herdr";
+import { props, panes, focused, theme, exec, run, nextCommand, home, appHome, watchFolder, pickFiles, checking } from "herdr";
 import * as fs from "fs/promises";
 
 const MOD = "kova", SLOTS = "kova-slots";
@@ -78,9 +78,11 @@ export function problemsOf(text) {
 
 export default class Kova extends View {
   init(_props, cx) {
-    this.key = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    this.dir = `${appHome()}/mods/${MOD}/.cache/${this.key}`;
     this.slot = takeSlot();
+    // Named by slot, not by a random id: a reload starts every copy again without close(),
+    // and a new name each time would leave a folder behind.
+    this.dir = `${appHome()}/mods/${MOD}/.cache/s${this.slot}`;
+    this.fresh = true;    // the cache may hold a previous copy's files
     this.layers = { a: null, b: null }; // what each slot holds: { rel, n } or null
     this.front = "a";
     this.showing = false; // the front slot holds a slide of this deck
@@ -132,6 +134,8 @@ export default class Kova extends View {
   }
 
   async close() {
+    // herdr-app check runs this mod for real: it must not clear a live pane's slot.
+    if (checking()) return;
     taken.delete(this.slot);
     await exec("rm", ["-rf", this.dir, this.slotFile("a"), this.slotFile("b")]).catch(() => {});
   }
@@ -193,6 +197,10 @@ export default class Kova extends View {
   }
 
   async exportDeck(file, cx) {
+    if (this.fresh) {
+      this.fresh = false;
+      await exec("rm", ["-rf", this.dir]);
+    }
     await exec("mkdir", ["-p", this.dir, `${appHome()}/mods/${SLOTS}`]);
     const stamp = await this.stat(file);
     if (!stamp) throw new Error("No such file");

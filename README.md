@@ -64,6 +64,14 @@ Kova draws its slides as a web page, and a Herdr mod cannot show web content, so
 2. `mods/kova/page.jxa` draws one page of that PDF to a PNG with PDFKit, and returns a signature of each page's text. Comparing signatures with the previous export finds the slide that changed.
 3. The mod shows the PNG fitted to the pane, and watches the deck's folder for the next save.
 
+## Test
+
+```sh
+node test/run.mjs
+```
+
+Runs the mod's logic under Node with stand-ins for Herdr, against real Kova exports: the first export, following an edit, turning slides, a deck with an error, a missing deck. It needs macOS and Kova and takes about 20 seconds. It does not test how Herdr draws the pane.
+
 ## Limits
 
 - Still pictures only: no animations, transitions or video. A slide with `<!-- step -->` reveals shows everything at once, as Kova's own editor preview does.

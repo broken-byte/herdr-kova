@@ -1,0 +1,94 @@
+#!/bin/bash
+# kova-preview (short name: kp, for "Kova preview"): opens a Kova deck in Herdr as two panes
+# stacked to the right of the focused one. On top, the Markdown editor (the md-preview mod,
+# when it is installed, already in edit mode); below it, the slides (the kova mod). Saving
+# the file, from that editor or any other program, redraws the slides.
+#
+# If a kova pane is already showing in the active tab, it switches to the new deck instead.
+set -u
+
+usage() {
+  cat <<'EOF'
+usage: kova-preview [--slides-only] [--no-focus] [--pane <id>] <deck.md>     (short name: kp)
+
+Opens the deck beside the focused pane: Markdown editor on top, slides below.
+  -s, --slides-only   only the slides (also what happens when md-preview isn't installed)
+  -p, --pane <id>     split beside this pane instead of the focused one
+  -n, --no-focus      don't move the keyboard to the editor (for an agent opening it for you)
+  -h, --help          this text
+EOF
+}
+
+slides_only=0 focus=1 pane="" f=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -s|--slides-only) slides_only=1 ;;
+    -n|--no-focus) focus=0 ;;
+    -p|--pane) shift; pane="${1:-}"; [ -n "$pane" ] || { usage >&2; exit 2; } ;;
+    -*) echo "kova-preview: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    *) f="$1" ;;
+  esac
+  shift
+done
+[ -n "$f" ] || { usage >&2; exit 2; }
+[ -f "$f" ] || { echo "kova-preview: no such file: $f" >&2; exit 1; }
+f="$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"
+shopt -s nocasematch
+case "$f" in
+  *.md|*.markdown) ;;
+  *) echo "kova-preview: a Kova deck is a .md or .markdown file: $f" >&2; exit 1 ;;
+esac
+shopt -u nocasematch
+
+app_home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+H="$(command -v herdr-app || true)"
+[ -n "$H" ] || H="$HOME/.local/bin/herdr-app"
+[ -x "$H" ] || { echo "kova-preview: herdr-app isn't installed" >&2; exit 1; }
+"$H" status >/dev/null 2>&1 || { echo "kova-preview: Herdr isn't running" >&2; exit 1; }
+[ -f "$app_home/mods/kova/main.js" ] || { echo "kova-preview: the kova mod isn't in $app_home/mods (run install.sh)" >&2; exit 1; }
+editor=0
+[ "$slides_only" = 0 ] && [ -f "$app_home/mods/md-preview/main.js" ] && editor=1
+
+# 1. A kova pane showing in the active tab takes the deck and writes the ack.
+ack="$app_home/mods/kova/.ack"
+if [ -z "$pane" ]; then
+  rm -f "$ack"
+  if "$H" do "kova.open:$f" >/dev/null 2>&1; then
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      if [ -f "$ack" ] && [ "$(cat "$ack")" = "$f" ]; then
+        [ "$editor" = 1 ] && "$H" do "md-preview.open:$f" >/dev/null 2>&1
+        echo "switched the open Kova pane to $f"
+        exit 0
+      fi
+      sleep 0.05
+    done
+  fi
+fi
+
+# 2. Otherwise new panes. The path goes into JSON: escape backslashes and quotes.
+esc=${f//\\/\\\\}
+esc=${esc//\"/\\\"}
+split() { # direction, mod, pane to split ("" = the focused one); prints what Herdr made
+  local beside=""
+  [ -n "$3" ] && beside="\"pane\":\"$3\","
+  "$H" do pane.split "{\"direction\":\"$1\",${beside}\"mod\":\"$2\",\"props\":{\"file\":\"$esc\"}}" 2>&1
+}
+pane_of() { sed -n 's/.*"pane"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1; }
+
+if [ "$editor" = 1 ]; then
+  out=$(split right md-preview "$pane") || { echo "kova-preview: Herdr refused the editor pane: $out" >&2; exit 1; }
+  top=$(printf '%s' "$out" | pane_of)
+  [ -n "$top" ] || { echo "kova-preview: Herdr didn't say which pane it made: $out" >&2; exit 1; }
+  out=$(split down kova "$top") || { echo "kova-preview: Herdr refused the slides pane: $out" >&2; exit 1; }
+  bottom=$(printf '%s' "$out" | pane_of)
+  # md-preview has no "start in edit mode" prop: let it read the file, then ask. The command
+  # reaches every md-preview pane on screen, so one showing another file enters edit mode too.
+  sleep 0.4
+  "$H" do md-preview.edit >/dev/null 2>&1
+  [ "$focus" = 1 ] && "$H" do pane.focus "{\"pane\":\"$top\"}" >/dev/null 2>&1
+  echo "editor pane $top, slides pane $bottom"
+else
+  out=$(split right kova "$pane") || { echo "kova-preview: Herdr refused the slides pane: $out" >&2; exit 1; }
+  echo "slides pane $(printf '%s' "$out" | pane_of)"
+fi

@@ -1,0 +1,6 @@
+# Herdr writes these into every mod folder; the mod's own cache and ack file.
+*.d.ts
+jsconfig.json
+.cache/
+.ack
+.DS_Store

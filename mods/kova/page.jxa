@@ -1,0 +1,44 @@
+// One slide of a Kova PDF export to a PNG, drawn by PDFKit. Run by the kova mod:
+//   osascript -l JavaScript page.jxa <deck.pdf> <out prefix> <page> <longest edge px> [previous signatures] [follow: 1|0]
+// Writes <out prefix><page>.png and prints
+//   { pages, page, w, h, sigs, changed }
+// w and h are the page's size in points. sigs is one short signature of the text on each
+// page, comma-joined. Given the previous export's signatures, changed is the first page whose
+// text differs (0: none), and with follow = 1 that page is the one drawn.
+ObjC.import('Foundation');
+ObjC.import('AppKit');
+ObjC.import('PDFKit');
+
+function run(a) {
+  var doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath($(a[0])));
+  if (!doc || doc.isNil()) throw new Error('macOS cannot open the PDF Kova wrote');
+  var pages = Number(doc.pageCount);
+  if (!pages) throw new Error('The deck has no slides');
+
+  var sigs = [], i, c;
+  for (i = 0; i < pages; i++) {
+    var text = ObjC.unwrap(doc.pageAtIndex(i).string) || '', hash = 5381;
+    for (c = 0; c < text.length; c++) hash = ((hash * 33) ^ text.charCodeAt(c)) >>> 0;
+    sigs.push(hash.toString(36) + '.' + text.length);
+  }
+
+  var n = Math.max(1, Math.min(pages, Number(a[2]) || 1)), changed = 0;
+  if (a[4]) {
+    var prev = a[4].split(','), most = Math.max(prev.length, sigs.length);
+    for (i = 0; i < most; i++) {
+      if (prev[i] !== sigs[i]) { changed = Math.min(i + 1, pages); break; }
+    }
+    if (changed && a[5] === '1') n = changed;
+  }
+
+  var page = doc.pageAtIndex(n - 1), box = page.boundsForBox(1);
+  var w = box.size.width, h = box.size.height;
+  if (Number(page.rotation) % 180 !== 0) { var x = w; w = h; h = x; }
+  var k = Math.min(4, Number(a[3]) / Math.max(w, h));
+  var picture = page.thumbnailOfSizeForBox($.NSMakeSize(w * k, h * k), 1);
+  var rep = $.NSBitmapImageRep.imageRepWithData(picture.TIFFRepresentation);
+  var png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+  if (!png.writeToFileAtomically($(a[1] + n + '.png'), true)) throw new Error('Could not save the slide picture');
+
+  return JSON.stringify({ pages: pages, page: n, w: Math.round(w), h: Math.round(h), sigs: sigs.join(','), changed: changed });
+}
